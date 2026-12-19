@@ -6,6 +6,8 @@
 
 **简体中文** · [繁體中文](./README_zh-TW.md) · [反馈问题][github-issues-link]
 
+[本分支改动 · 修复动态输入框的占位提示漏译（2026-12-19）](./README.zh-CN.md)
+
 <!-- SHIELD GROUP -->
 
 [![GitHub stars][github-stars-shield]][github-stars-link]

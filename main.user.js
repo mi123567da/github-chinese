@@ -857,6 +857,15 @@
         // 忽略选择器在遍历期间不变，提到过滤器外，避免每个节点都读一遍配置
         const ignoreSelectors = State.pageConfig.ignoreSelectors;
 
+        // 2026-12-19：nextNode() 不包含根。只补译支持占位提示的输入框，避免改写按钮的提交值。
+        if (rootNode.tagName === "INPUT" && rootNode.placeholder) {
+            if (!/^(?:text|search|url|tel|email|password|number)$/.test(rootNode.type)) return;
+            // 单独插入或更新时，已有的祖先不会经过 TreeWalker 的过滤器。
+            if (ignoreSelectors && rootNode.closest(ignoreSelectors)) return;
+            handleElementNode(rootNode);
+            return;
+        }
+
         // 创建TreeWalker遍历节点树
         const treeWalker = document.createTreeWalker(
             rootNode,

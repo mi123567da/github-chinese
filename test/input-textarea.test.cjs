@@ -116,6 +116,112 @@ globalThis.__process = processMutations;`, context);
     assert.deepEqual(traversed, [input], '新增与属性变化合并后只遍历一次');
 });
 
+// 2026-12-19：走到属性写回，避免仅验证 traverseNode 收到了 input。
+function loadInputMutations() {
+    const input = {
+        nodeType: 1, tagName: 'INPUT', type: 'search', dataset: {}, matches: () => false,
+        placeholder: 'Search', ariaLabel: 'Search', value: 'Search',
+        closest(selectors) {
+            for (let node = this; node; node = node.parentElement) {
+                if (node.matches(selectors)) return node;
+            }
+            return null;
+        },
+    };
+    const context = vm.createContext({
+        Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+        NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2 },
+        performance: { now: () => 0 },
+        CONFIG: { DEV: false },
+        State: { pageConfig: { ignoreSelectors: '.comment-body, PRE', ignoreMutationSelectors: '.notranslate' } },
+        document: {
+            createTreeWalker(root, mask, filter) {
+                // 仅模拟一层子节点。nextNode 不返回根，叶子 input 没有下一项。
+                const children = (root.children || []).filter(child => filter(child) === 1);
+                return { nextNode: () => children.shift() || null };
+            },
+        },
+        fetchTransResult: text => text === 'Search' && '搜索',
+    });
+    const names = [
+        'shouldIgnoreMutationNode', 'processMutations', 'traverseNode', 'isBreadcrumbIdentifierLink',
+        'handleElementNode', 'transElementAttrs', 'transElementAttr', 'transText',
+    ];
+    vm.runInContext(names.map(extractFunction).join('\n'), context);
+    const handled = [];
+    const handle = context.handleElementNode;
+    context.handleElementNode = node => {
+        handled.push(node);
+        handle(node);
+    };
+    return { input, handled, process: context.processMutations };
+}
+
+test('单独新增的叶子 input 翻译占位符与可访问名称，保留用户输入', () => {
+    for (const type of ['text', 'search', 'url', 'tel', 'email', 'password', 'number']) {
+        const { input, handled, process } = loadInputMutations();
+        input.type = type;
+        if (type === 'number') input.value = '42';
+        const value = input.value;
+        process([{ type: 'childList', addedNodes: [input] }]);
+        assert.equal(input.placeholder, '搜索', type);
+        assert.equal(input.ariaLabel, '搜索', type);
+        assert.equal(input.value, value, type);
+        assert.deepEqual(handled, [input], type);
+    }
+});
+
+test('仅更新根 input 的 placeholder 时，同批重复记录只处理一次', () => {
+    const { input, handled, process } = loadInputMutations();
+    const update = { type: 'attributes', target: input, attributeName: 'placeholder' };
+    process([update, update]);
+    assert.equal(input.placeholder, '搜索');
+    assert.equal(input.value, 'Search');
+    assert.deepEqual(handled, [input]);
+});
+
+test('根 input 分别遵守突变与遍历的忽略规则', () => {
+    const { input, handled, process } = loadInputMutations();
+    const update = { type: 'attributes', target: input, attributeName: 'placeholder' };
+    input.matches = selector => selector === '.notranslate';
+    process([update]);
+    input.matches = selectors => selectors.includes('.comment-body');
+    process([update]);
+    assert.deepEqual(handled, []);
+    assert.equal(input.placeholder, 'Search');
+});
+
+test('已有祖先仅命中遍历忽略表时，新增与属性更新都跳过根 input', () => {
+    for (const selector of ['.comment-body', 'PRE']) {
+        const { input, handled, process } = loadInputMutations();
+        input.parentElement = { matches: selectors => selectors.includes(selector) };
+        process([{ type: 'childList', target: input.parentElement, addedNodes: [input] }]);
+        process([{ type: 'attributes', target: input, attributeName: 'placeholder' }]);
+        assert.equal(input.placeholder, 'Search', selector);
+        assert.deepEqual(handled, [], selector);
+    }
+});
+
+test('按钮等输入控件即使带有 placeholder，也不因根节点补译而改写提交值', () => {
+    for (const type of ['button', 'submit', 'reset', 'hidden', 'checkbox']) {
+        const { input, handled, process } = loadInputMutations();
+        input.type = type;
+        process([{ type: 'childList', addedNodes: [input] }]);
+        assert.equal(input.value, 'Search', type);
+        assert.deepEqual(handled, [], type);
+    }
+});
+
+test('父容器与 input 同批新增时，只从父容器遍历一次', () => {
+    const { input, handled, process } = loadInputMutations();
+    const container = { nodeType: 1, tagName: 'DIV', children: [input], matches: () => false };
+    input.parentElement = container;
+    process([{ type: 'childList', addedNodes: [container] }, { type: 'childList', addedNodes: [input] }]);
+    assert.equal(input.placeholder, '搜索');
+    assert.equal(input.value, 'Search');
+    assert.equal(handled.filter(node => node === input).length, 1);
+});
+
 test('输入框与文本域会翻译 aria-label', () => {
     const textarea = { tagName: 'TEXTAREA', type: 'textarea', ariaLabel: 'Ask anything' };
     const textInput = { tagName: 'INPUT', type: 'text', ariaLabel: 'Search' };
